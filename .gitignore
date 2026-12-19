@@ -1,0 +1,15 @@
+.venv/
+.ansible/
+.cache/
+__pycache__/
+ansible/inventories/home/hosts.yml
+ansible/inventories/home/group_vars/all/local.yml
+*.retry
+*.pem
+*.key
+id_ed25519*
+!*.pub
+.env
+.env.*
+!.env.example
+artifacts/
