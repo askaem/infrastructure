@@ -1,0 +1,122 @@
+---
+- name: Install the standard server packages
+  ansible.builtin.apt:
+    name: "{{ baseline_packages }}"
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+    lock_timeout: 180
+
+- name: Set the physical server hostname
+  ansible.builtin.hostname:
+    name: "{{ baseline_hostname }}"
+
+- name: Set the local hostname entry
+  ansible.builtin.lineinfile:
+    path: /etc/hosts
+    regexp: '^127\.0\.1\.1\s'
+    line: "127.0.1.1 {{ baseline_hostname }}.{{ baseline_domain }} {{ baseline_hostname }}"
+
+- name: Set the server timezone
+  community.general.timezone:
+    name: "{{ baseline_timezone }}"
+
+- name: Create the shared administration group
+  ansible.builtin.group:
+    name: "{{ baseline_shared_group }}"
+    state: present
+
+- name: Add the existing administrator to the standard groups
+  ansible.builtin.user:
+    name: "{{ baseline_admin_user }}"
+    groups:
+      - sudo
+      - "{{ baseline_shared_group }}"
+    append: true
+
+- name: Add the controller key while preserving existing authorized keys
+  ansible.posix.authorized_key:
+    user: "{{ baseline_admin_user }}"
+    key: "{{ lookup('file', baseline_public_key_file) }}"
+    state: present
+    exclusive: false
+
+- name: Create standard service directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: "{{ baseline_shared_group }}"
+    mode: '2770'
+  loop: "{{ baseline_directories + baseline_extra_directories }}"
+
+- name: Enable daily security updates with manual reboots
+  ansible.builtin.template:
+    src: 52homelab-unattended-upgrades.j2
+    dest: /etc/apt/apt.conf.d/52homelab-unattended-upgrades
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Enable the APT periodic update settings
+  ansible.builtin.copy:
+    dest: /etc/apt/apt.conf.d/20auto-upgrades
+    content: |
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Enable the package update timers
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+  loop:
+    - apt-daily.timer
+    - apt-daily-upgrade.timer
+
+- name: Create the journal configuration directory
+  ansible.builtin.file:
+    path: /etc/systemd/journald.conf.d
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Create the persistent journal directory
+  ansible.builtin.file:
+    path: /var/log/journal
+    state: directory
+    owner: root
+    group: systemd-journal
+    mode: '2755'
+
+- name: Bound persistent system logs
+  ansible.builtin.template:
+    src: journald.conf.j2
+    dest: /etc/systemd/journald.conf.d/50-homelab.conf
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Restart journald
+
+- name: Enable the standard time synchronization service
+  ansible.builtin.systemd_service:
+    name: chrony
+    enabled: true
+    state: started
+
+- name: Ensure OpenSSH is available
+  ansible.builtin.systemd_service:
+    name: ssh
+    enabled: true
+    state: started
+
+- name: Report the remaining access stage
+  ansible.builtin.debug:
+    msg: >-
+      Baseline applied. Password authentication and the current firewall state
+      have not been changed. Next verify a new key-only SSH session, then run
+      20-secure-access.yml. /srv/backups is staging space, not a separate-storage backup.

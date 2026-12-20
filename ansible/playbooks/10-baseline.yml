@@ -1,0 +1,8 @@
+---
+- name: Apply the shared Ubuntu server baseline
+  hosts: standardized_servers
+  become: true
+  serial: 1
+  roles:
+    - role: preflight
+    - role: baseline

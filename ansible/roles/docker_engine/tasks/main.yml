@@ -1,0 +1,143 @@
+---
+- name: Read installed packages
+  ansible.builtin.package_facts:
+    manager: apt
+
+- name: Require a clean Docker package family
+  ansible.builtin.assert:
+    that:
+      - >-
+        ['docker.io', 'docker-compose', 'docker-compose-v2', 'docker-doc',
+        'docker-buildx', 'podman-docker', 'containerd', 'runc']
+        | intersect(ansible_facts['packages'].keys() | list) | length == 0
+    fail_msg: >-
+      Conflicting distro Docker/container runtime packages are installed.
+      Review the host's workloads before migrating; this role will not remove them.
+
+- name: Detect pre-existing Kubernetes configuration
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - /var/snap/microk8s/common
+    - /etc/rancher/k3s
+    - /etc/kubernetes/manifests
+  register: docker_engine_cluster_paths
+
+- name: Keep the Docker runtime role off existing cluster nodes
+  ansible.builtin.assert:
+    that:
+      - docker_engine_cluster_paths.results | selectattr('stat.exists') | list | length == 0
+    fail_msg: "This Docker role is for standalone hosts such as Valinor."
+
+- name: Install repository prerequisites
+  ansible.builtin.apt:
+    name:
+      - ca-certificates
+      - python3-debian
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+    lock_timeout: 180
+
+- name: Create the APT keyring directory
+  ansible.builtin.file:
+    path: /etc/apt/keyrings
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Install Docker's official repository key
+  ansible.builtin.get_url:
+    url: https://download.docker.com/linux/ubuntu/gpg
+    dest: /etc/apt/keyrings/docker.asc
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Check for a legacy Docker repository file
+  ansible.builtin.stat:
+    path: /etc/apt/sources.list.d/docker.list
+  register: docker_engine_legacy_repo
+
+- name: Avoid silently duplicating a legacy repository
+  ansible.builtin.assert:
+    that:
+      - not docker_engine_legacy_repo.stat.exists
+    fail_msg: "Review the existing docker.list before moving to this role's docker.sources file."
+
+- name: Configure Docker's signed APT repository
+  ansible.builtin.deb822_repository:
+    name: docker
+    types: [deb]
+    uris: https://download.docker.com/linux/ubuntu
+    suites: "{{ ansible_facts['distribution_release'] }}"
+    components: [stable]
+    architectures: "{{ 'amd64' if ansible_facts['architecture'] == 'x86_64' else 'arm64' }}"
+    signed_by: /etc/apt/keyrings/docker.asc
+    state: present
+
+- name: Install Docker Engine, Buildx and Compose
+  ansible.builtin.apt:
+    name:
+      - docker-ce
+      - docker-ce-cli
+      - containerd.io
+      - docker-buildx-plugin
+      - docker-compose-plugin
+    state: present
+    update_cache: true
+    lock_timeout: 180
+
+- name: Create the Docker configuration directory
+  ansible.builtin.file:
+    path: /etc/docker
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Inspect an existing Docker daemon configuration
+  ansible.builtin.stat:
+    path: /etc/docker/daemon.json
+  register: docker_engine_config
+
+- name: Read an existing Docker daemon configuration
+  ansible.builtin.slurp:
+    src: /etc/docker/daemon.json
+  register: docker_engine_existing
+  when: docker_engine_config.stat.exists
+
+- name: Combine the baseline with existing daemon options
+  ansible.builtin.set_fact:
+    docker_engine_merged_options: >-
+      {{ ((docker_engine_existing.content | b64decode | from_json)
+      if docker_engine_config.stat.exists else {})
+      | combine(baseline_docker_daemon_options, recursive=True) }}
+
+- name: Write and validate the Docker daemon configuration
+  ansible.builtin.copy:
+    dest: /etc/docker/daemon.json
+    content: "{{ docker_engine_merged_options | to_nice_json }}\n"
+    owner: root
+    group: root
+    mode: '0644'
+    backup: true
+    validate: /usr/bin/dockerd --validate --config-file=%s
+  notify: Restart Docker
+  when: not ansible_check_mode
+
+- name: Enable Docker
+  ansible.builtin.systemd_service:
+    name: docker
+    enabled: true
+    state: started
+  when: not ansible_check_mode
+
+- name: Apply any daemon configuration changes
+  ansible.builtin.meta: flush_handlers
+
+- name: Verify the Compose plugin
+  ansible.builtin.command: docker compose version
+  changed_when: false
+  when: not ansible_check_mode

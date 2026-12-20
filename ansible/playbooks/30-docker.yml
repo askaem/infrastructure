@@ -1,0 +1,8 @@
+---
+- name: Install Docker Engine and Compose on designated hosts
+  hosts: docker_hosts
+  become: true
+  serial: 1
+  roles:
+    - role: preflight
+    - role: docker_engine

@@ -1,0 +1,8 @@
+---
+# Copy to local.yml. The .example suffix keeps this file out of Ansible's variable loader.
+# Use your actual management LAN subnet or controller IP/32.
+baseline_management_cidrs:
+  - CHANGE_ME_MANAGEMENT_CIDR
+# Example only: 192.168.1.0/24. Do not assume this is your subnet.
+# baseline_timezone: America/Chicago
+# baseline_private_key_file: /home/YOUR_WSL_LOGIN/.ssh/id_ed25519_homelab

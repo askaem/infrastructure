@@ -1,0 +1,45 @@
+---
+baseline_admin_user: "{{ ansible_user }}"
+baseline_private_key_file: "{{ lookup('env', 'HOME') }}/.ssh/id_ed25519_homelab"
+baseline_public_key_file: "{{ baseline_private_key_file }}.pub"
+baseline_hostname: "{{ inventory_hostname }}"
+baseline_domain: home.arpa
+baseline_timezone: Etc/UTC
+baseline_management_cidrs: []
+baseline_shared_group: homelab
+baseline_journal_max_use: 256M
+baseline_journal_retention: 14day
+baseline_directories:
+  - /srv/compose
+  - /srv/data
+  - /srv/backups
+baseline_extra_directories: []
+baseline_packages:
+  - ca-certificates
+  - chrony
+  - curl
+  - dnsutils
+  - git
+  - golang-go
+  - htop
+  - jq
+  - logrotate
+  - lsof
+  - ncdu
+  - net-tools
+  - openssh-server
+  - python3-apt
+  - rsync
+  - sudo
+  - ufw
+  - unattended-upgrades
+  - unzip
+baseline_docker_daemon_options:
+  log-driver: local
+  log-opts:
+    max-size: 10m
+    max-file: "3"
+  ip: 127.0.0.1
+  default-network-opts:
+    bridge:
+      com.docker.network.bridge.host_binding_ipv4: 127.0.0.1

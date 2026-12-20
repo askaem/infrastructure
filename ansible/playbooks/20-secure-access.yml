@@ -1,0 +1,8 @@
+---
+- name: Verify key access and apply SSH and host firewall settings
+  hosts: standardized_servers
+  become: true
+  serial: 1
+  roles:
+    - role: preflight
+    - role: secure_access

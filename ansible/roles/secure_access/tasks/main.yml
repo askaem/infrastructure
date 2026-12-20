@@ -1,0 +1,179 @@
+---
+- name: Require an explicit management network
+  ansible.builtin.assert:
+    that:
+      - baseline_management_cidrs | length > 0
+    fail_msg: "Set baseline_management_cidrs in group_vars/all/local.yml before enabling UFW."
+
+- name: Read the active SSH client's address without sudo
+  ansible.builtin.command: /usr/bin/printenv SSH_CONNECTION
+  become: false
+  changed_when: false
+  check_mode: false
+  register: secure_access_connection
+
+- name: Validate management CIDRs and require them to include this SSH client
+  ansible.builtin.command:
+    argv: >-
+      {{ [ansible_playbook_python, '-c',
+      'import ipaddress,sys; a=ipaddress.ip_address(sys.argv[1]);
+      nets=[ipaddress.ip_network(x, strict=True) for x in sys.argv[2:]];
+      assert any(a in n for n in nets), "Management CIDRs must include current SSH source: " + str(a)',
+      secure_access_connection.stdout.split()[0]] + baseline_management_cidrs }}
+  delegate_to: localhost
+  become: false
+  changed_when: false
+  check_mode: false
+
+- name: Detect existing cluster configuration
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - /var/snap/microk8s/common
+    - /etc/rancher/k3s
+    - /etc/kubernetes/manifests
+  register: secure_access_cluster_paths
+
+- name: Keep this firewall profile off existing Kubernetes nodes
+  ansible.builtin.assert:
+    that:
+      - secure_access_cluster_paths.results | selectattr('stat.exists') | list | length == 0
+    fail_msg: >-
+      Existing Kubernetes configuration found. Define the cluster's inter-node,
+      pod, service and routing requirements before using a host firewall profile.
+
+- name: Verify key login before changing access
+  ansible.builtin.include_role:
+    name: access_probe
+
+- name: Read the effective SSH configuration
+  ansible.builtin.command: /usr/sbin/sshd -T
+  changed_when: false
+  check_mode: false
+  register: secure_access_original_sshd
+
+- name: Require the inventory SSH port to match the daemon
+  ansible.builtin.assert:
+    that:
+      - "('port ' ~ (ansible_port | default(22) | string)) in secure_access_original_sshd.stdout_lines"
+    fail_msg: "The inventory port must match sshd before any firewall rules are applied."
+
+- name: Allow management SSH before applying deny defaults
+  community.general.ufw:
+    rule: allow
+    from_ip: "{{ item }}"
+    to_port: "{{ ansible_port | default(22) | string }}"
+    proto: tcp
+    comment: Homelab management SSH
+  loop: "{{ baseline_management_cidrs }}"
+
+- name: Set the host inbound default policy
+  community.general.ufw:
+    direction: incoming
+    default: deny
+
+- name: Set the host outbound default policy
+  community.general.ufw:
+    direction: outgoing
+    default: allow
+
+- name: Enable the host firewall without resetting existing rules
+  community.general.ufw:
+    state: enabled
+    logging: low
+
+- name: Verify a fresh key session through the firewall
+  ansible.builtin.include_role:
+    name: access_probe
+  when: not ansible_check_mode
+
+- name: Inspect the previous managed SSH snippet
+  ansible.builtin.stat:
+    path: /etc/ssh/sshd_config.d/00-00-homelab.conf
+  register: secure_access_old_snippet
+
+- name: Preserve the previous managed SSH snippet for rollback
+  ansible.builtin.slurp:
+    src: /etc/ssh/sshd_config.d/00-00-homelab.conf
+  register: secure_access_old_content
+  when: secure_access_old_snippet.stat.exists
+
+- name: Apply and verify the SSH authentication settings
+  when: not ansible_check_mode
+  block:
+    - name: Write the SSH authentication snippet
+      ansible.builtin.template:
+        src: sshd.conf.j2
+        dest: /etc/ssh/sshd_config.d/00-00-homelab.conf
+        owner: root
+        group: root
+        mode: '0644'
+        validate: /usr/sbin/sshd -t -f %s
+      register: secure_access_snippet
+
+    - name: Validate the complete SSH server configuration
+      ansible.builtin.command: /usr/sbin/sshd -t
+      changed_when: false
+
+    - name: Inspect effective settings for the actual admin connection
+      ansible.builtin.command:
+        argv:
+          - /usr/sbin/sshd
+          - -T
+          - -C
+          - >-
+            user={{ baseline_admin_user }},addr={{ secure_access_connection.stdout.split()[0]
+            }},laddr={{ secure_access_connection.stdout.split()[2] }},lport={{
+            secure_access_connection.stdout.split()[3] }}
+      changed_when: false
+      register: secure_access_effective
+
+    - name: Require the intended settings to take precedence
+      ansible.builtin.assert:
+        that:
+          - "'passwordauthentication no' in secure_access_effective.stdout_lines"
+          - "'kbdinteractiveauthentication no' in secure_access_effective.stdout_lines"
+          - "'permitrootlogin no' in secure_access_effective.stdout_lines"
+          - "'pubkeyauthentication yes' in secure_access_effective.stdout_lines"
+        fail_msg: "Another SSH directive overrides the baseline. The managed snippet will be rolled back."
+
+    - name: Reload the validated SSH configuration
+      ansible.builtin.systemd_service:
+        name: ssh
+        state: reloaded
+      when: secure_access_snippet.changed  # noqa: no-handler -- Reload inside the rollback block before probing SSH.
+
+    - name: Verify fresh key access after SSH reload
+      ansible.builtin.include_role:
+        name: access_probe
+  rescue:
+    - name: Restore the earlier managed SSH snippet
+      ansible.builtin.copy:
+        dest: /etc/ssh/sshd_config.d/00-00-homelab.conf
+        content: "{{ secure_access_old_content.content | b64decode }}"
+        owner: root
+        group: root
+        mode: '0644'
+      when: secure_access_old_snippet.stat.exists
+
+    - name: Remove the newly introduced SSH snippet
+      ansible.builtin.file:
+        path: /etc/ssh/sshd_config.d/00-00-homelab.conf
+        state: absent
+      when: not secure_access_old_snippet.stat.exists
+
+    - name: Reload the previous SSH settings
+      ansible.builtin.systemd_service:
+        name: ssh
+        state: reloaded
+
+    - name: Stop after restoring the previous SSH snippet
+      ansible.builtin.fail:
+        msg: "SSH validation failed; the previous managed snippet was restored. Review the preceding error."
+
+- name: Explain the secure-access check-mode boundary
+  ansible.builtin.debug:
+    msg: >-
+      Check mode checks prerequisites and previews UFW. The SSH write, reload,
+      and post-change tests run only during a real apply, with rollback on SSH failure.
+  when: ansible_check_mode

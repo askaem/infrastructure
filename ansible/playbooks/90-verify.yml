@@ -1,0 +1,120 @@
+---
+- name: Verify the standard server configuration without changing it
+  hosts: standardized_servers
+  become: true
+  serial: 1
+  tasks:
+    - name: Verify a fresh key-only login from the controller
+      ansible.builtin.include_role:
+        name: access_probe
+
+    - name: Read effective SSH settings
+      ansible.builtin.command: /usr/sbin/sshd -T
+      changed_when: false
+      register: verify_sshd
+
+    - name: Require the baseline SSH authentication settings
+      ansible.builtin.assert:
+        that:
+          - "'passwordauthentication no' in verify_sshd.stdout_lines"
+          - "'kbdinteractiveauthentication no' in verify_sshd.stdout_lines"
+          - "'permitrootlogin no' in verify_sshd.stdout_lines"
+          - "'pubkeyauthentication yes' in verify_sshd.stdout_lines"
+
+    - name: Inspect firewall policies and existing rules
+      ansible.builtin.command: /usr/sbin/ufw status verbose
+      environment:
+        LC_ALL: C
+      changed_when: false
+      register: verify_ufw
+
+    - name: Require an active host firewall
+      ansible.builtin.assert:
+        that:
+          - "'Status: active' in verify_ufw.stdout"
+          - "'deny (incoming)' in verify_ufw.stdout"
+
+    - name: Inspect the managed server directories
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop: "{{ baseline_directories + baseline_extra_directories }}"
+      register: verify_directories
+
+    - name: Require the managed directories
+      ansible.builtin.assert:
+        that:
+          - item.stat.isdir | default(false)
+          - item.stat.mode == '2770'
+      loop: "{{ verify_directories.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Read service states
+      ansible.builtin.service_facts:
+
+    - name: Require running SSH and time synchronization
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['services']['ssh.service']['state'] == 'running'
+          - ansible_facts['services']['chrony.service']['state'] == 'running'
+
+    - name: Read the active timezone
+      ansible.builtin.command: timedatectl show --property=Timezone --value
+      changed_when: false
+      register: verify_timezone
+
+    - name: Require the configured timezone
+      ansible.builtin.assert:
+        that:
+          - verify_timezone.stdout == baseline_timezone
+
+    - name: Inspect APT's effective unattended-upgrade configuration
+      ansible.builtin.command: apt-config dump
+      changed_when: false
+      register: verify_apt
+
+    - name: Require daily automatic security updates and manual reboots
+      ansible.builtin.assert:
+        that:
+          - "'APT::Periodic::Unattended-Upgrade \"1\";' in verify_apt.stdout"
+          - "'Unattended-Upgrade::Automatic-Reboot \"false\";' in verify_apt.stdout"
+
+    - name: Verify the APT timers are enabled
+      ansible.builtin.command:
+        argv: [systemctl, is-enabled, "{{ item }}"]
+      loop:
+        - apt-daily.timer
+        - apt-daily-upgrade.timer
+      changed_when: false
+
+    - name: Check the time synchronization source
+      ansible.builtin.command: chronyc tracking
+      changed_when: false
+      register: verify_chrony
+
+    - name: Require synchronized time
+      ansible.builtin.assert:
+        that:
+          - "'Leap status     : Normal' in verify_chrony.stdout"
+        fail_msg: "Chrony has not synchronized yet. Check NTP connectivity, allow time to sync, then rerun."
+
+    - name: Check whether a reboot is pending
+      ansible.builtin.stat:
+        path: /var/run/reboot-required
+      register: verify_reboot
+
+    - name: Read Docker server version on Docker hosts
+      ansible.builtin.command: docker version --format '{{ '{{' }}.Server.Version{{ '}}' }}'
+      changed_when: false
+      when: inventory_hostname in groups.get('docker_hosts', [])
+      register: verify_docker
+
+    - name: Report the server baseline status
+      ansible.builtin.debug:
+        msg:
+          hostname: "{{ ansible_facts['hostname'] }}"
+          timezone: "{{ verify_timezone.stdout }}"
+          firewall: "{{ verify_ufw.stdout_lines }}"
+          chrony: "{{ verify_chrony.stdout_lines }}"
+          reboot_required: "{{ verify_reboot.stat.exists }}"
+          backup_status: Separate-storage backup and restore test still need to be configured.

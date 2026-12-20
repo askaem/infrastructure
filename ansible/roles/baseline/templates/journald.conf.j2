@@ -1,0 +1,6 @@
+# Managed by Ansible.
+[Journal]
+Storage=persistent
+SystemMaxUse={{ baseline_journal_max_use }}
+RuntimeMaxUse=64M
+MaxRetentionSec={{ baseline_journal_retention }}

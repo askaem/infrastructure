@@ -1,0 +1,15 @@
+---
+all:
+  children:
+    standardized_servers:
+      hosts:
+        valinor:
+          ansible_host: CHANGE_ME_VALINOR_IP
+          ansible_user: CHANGE_ME_LINUX_LOGIN
+          ansible_port: 22
+    docker_hosts:
+      hosts:
+        valinor: {}
+
+# Add Ubuntu Pi 5 servers to standardized_servers after Valinor is verified.
+# Keep Home Assistant OS, Kali, and existing Kubernetes nodes out for now.

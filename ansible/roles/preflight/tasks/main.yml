@@ -1,0 +1,48 @@
+---
+- name: Require a supported Ubuntu server and an existing non-root login
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['distribution'] == 'Ubuntu'
+      - ansible_facts['distribution_version'] in ['24.04', '26.04']
+      - ansible_facts['architecture'] in ['x86_64', 'aarch64']
+      - ansible_facts['service_mgr'] == 'systemd'
+      - baseline_admin_user == ansible_user
+      - baseline_admin_user != 'root'
+      - baseline_admin_user is match('^[a-z_][a-z0-9_-]*[$]?$')
+      - baseline_hostname is match('^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$')
+      - baseline_domain == 'home.arpa'
+    fail_msg: >-
+      This starter targets Ubuntu Server 24.04/26.04 LTS on amd64/arm64,
+      with an existing non-root sudo login. Appliances and other distributions
+      need a separate inventory and baseline.
+
+- name: Inspect the controller public key
+  ansible.builtin.stat:
+    path: "{{ baseline_public_key_file }}"
+  delegate_to: localhost
+  become: false
+  register: preflight_public_key
+
+- name: Require a public key on the controller
+  ansible.builtin.assert:
+    that:
+      - preflight_public_key.stat.exists
+      - preflight_public_key.stat.isreg | default(false)
+    fail_msg: "Create {{ baseline_public_key_file }} or configure the correct public key path."
+
+- name: Validate the public key with OpenSSH
+  ansible.builtin.command:
+    argv:
+      - ssh-keygen
+      - -l
+      - -f
+      - "{{ baseline_public_key_file }}"
+  delegate_to: localhost
+  become: false
+  changed_when: false
+  check_mode: false
+
+- name: Require the existing admin account
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ baseline_admin_user }}"

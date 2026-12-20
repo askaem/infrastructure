@@ -1,0 +1,31 @@
+---
+- name: Verify a fresh key-only connection from the controller
+  ansible.builtin.command:
+    argv:
+      - ssh
+      - -o
+      - BatchMode=yes
+      - -o
+      - StrictHostKeyChecking=yes
+      - -o
+      - ControlMaster=no
+      - -o
+      - ControlPath=none
+      - -o
+      - PasswordAuthentication=no
+      - -o
+      - KbdInteractiveAuthentication=no
+      - -o
+      - PreferredAuthentications=publickey
+      - -o
+      - IdentitiesOnly=yes
+      - -i
+      - "{{ baseline_private_key_file }}"
+      - -p
+      - "{{ ansible_port | default(22) | string }}"
+      - "{{ baseline_admin_user }}@{{ ansible_host | default(inventory_hostname) }}"
+      - /usr/bin/true
+  delegate_to: localhost
+  become: false
+  changed_when: false
+  check_mode: false

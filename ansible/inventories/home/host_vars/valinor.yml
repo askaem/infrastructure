@@ -1,0 +1,5 @@
+---
+baseline_hostname: valinor
+baseline_extra_directories:
+  - /srv/ollama
+  - /srv/open-webui
